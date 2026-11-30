@@ -91,8 +91,14 @@
   .lb{position:fixed;inset:0;background:rgba(25,15,10,.97);z-index:60;display:flex;flex-direction:column}
   .lb-top{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;color:#fff;gap:10px}
   .lb-top small{opacity:.8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .lb-stage{flex:1;display:flex;align-items:center;justify-content:center;min-height:0;padding:0 8px;touch-action:pan-y}
+  .lb-stage{flex:1;display:flex;align-items:center;justify-content:center;min-height:0;padding:0 8px;overflow:hidden;position:relative}
+  .lb-stage.is-photo{touch-action:none}
   .lb-stage img,.lb-stage video{max-width:100%;max-height:100%;border-radius:8px;object-fit:contain}
+  .lb-stage img{transform-origin:50% 50%;will-change:transform;user-select:none;-webkit-user-select:none;-webkit-user-drag:none;cursor:zoom-in}
+  .lb-stage img.anim{transition:transform .22s ease}
+  .lb-stage.zoomed img{cursor:grab;border-radius:0}
+  .lb-tip{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.6);color:#fff;font-size:.82rem;
+    padding:6px 12px;border-radius:99px;pointer-events:none;white-space:nowrap;transition:opacity .4s}
   .lb-nav{display:flex;justify-content:space-between;gap:10px;padding:12px 14px calc(14px + env(safe-area-inset-bottom))}
   .lb .btn.ghost{background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.25)}
   .lb .x{font-size:1.4rem;width:44px;height:44px;padding:0}
@@ -161,6 +167,7 @@
   <div class="lb-stage" id="lbStage"></div>
   <div class="lb-nav">
     <button class="btn ghost" id="lbPrev" type="button" aria-label="Anterior">‹ Anterior</button>
+    <button class="btn ghost" id="lbZoom" type="button">🔍 Ampliar</button>
     <a class="btn ghost" id="lbDown" download>⬇︎ Baixar</a>
     <button class="btn ghost" id="lbNext" type="button" aria-label="Próxima">Próxima ›</button>
   </div>
@@ -216,6 +223,7 @@ function urls(a){
   return {
     thumb: `${BASE()}/image/upload/c_fill,w_360,h_360,q_auto,f_auto/${v}${id}.${a.format || "jpg"}`,
     full:  `${BASE()}/image/upload/c_limit,w_1600,h_1600,q_auto,f_auto/${v}${id}.${a.format || "jpg"}`,
+    hi:    `${BASE()}/image/upload/c_limit,w_3000,h_3000,q_auto,f_auto/${v}${id}.${a.format || "jpg"}`,
     down:  `${BASE()}/image/upload/fl_attachment/${v}${id}.${a.format || "jpg"}`
   };
 }
@@ -419,17 +427,23 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 /* ---------- Lightbox ---------- */
 let cur = 0;
 function openLb(i){ cur = i; showLb(); $("lb").classList.remove("hidden"); document.body.style.overflow = "hidden"; }
-function closeLb(){ $("lb").classList.add("hidden"); $("lbStage").innerHTML = ""; document.body.style.overflow = ""; }
+function closeLb(){ $("lb").classList.add("hidden"); $("lbStage").innerHTML = ""; resetZoom(false); document.body.style.overflow = ""; }
 function showLb(){
   const a = assets[cur]; if (!a) return;
   const u = urls(a), st = $("lbStage");
-  st.innerHTML = "";
+  st.innerHTML = ""; resetZoom(false);
+  st.classList.toggle("is-photo", a.kind !== "video");
+  $("lbZoom").classList.toggle("hidden", a.kind === "video");
   if (a.kind === "video") {
     const v = document.createElement("video");
     v.src = u.full; v.controls = true; v.playsInline = true; v.poster = u.thumb.replace("w_360,h_360", "w_1000,h_1000");
     st.appendChild(v);
   } else {
-    const img = document.createElement("img"); img.src = u.full; img.alt = "Foto da festa"; st.appendChild(img);
+    const img = document.createElement("img"); img.src = u.full; img.alt = "Foto da festa"; img.draggable = false;
+    img.dataset.hi = u.hi; st.appendChild(img);
+    if (!tipShown) { tipShown = true; const t = document.createElement("div"); t.className = "lb-tip";
+      t.textContent = "Dois toques ou dois dedos para dar zoom"; st.appendChild(t);
+      setTimeout(() => { t.style.opacity = 0; }, 2600); setTimeout(() => t.remove(), 3200); }
   }
   $("lbDown").href = u.down;
   $("lbInfo").textContent = `${cur + 1} de ${assets.length}` + (a.author ? ` · por ${a.author}` : "");
@@ -439,20 +453,114 @@ function showLb(){
 $("lbPrev").onclick = () => { if (cur > 0) { cur--; showLb(); } };
 $("lbNext").onclick = () => { if (cur < assets.length - 1) { cur++; showLb(); } };
 $("lbClose").onclick = closeLb;
-$("lb").addEventListener("click", e => { if (e.target.id === "lbStage" || e.target.id === "lb") closeLb(); });
+$("lb").addEventListener("click", e => { if (z.s === 1 && !moved && (e.target.id === "lbStage" || e.target.id === "lb")) closeLb(); });
 document.addEventListener("keydown", e => {
   if ($("lb").classList.contains("hidden")) return;
-  if (e.key === "Escape") closeLb();
+  if (e.key === "Escape") { if (z.s > 1) resetZoom(true); else closeLb(); }
   if (e.key === "ArrowLeft") $("lbPrev").click();
   if (e.key === "ArrowRight") $("lbNext").click();
 });
-let tx = null;
-$("lbStage").addEventListener("touchstart", e => { tx = e.touches[0].clientX; }, { passive: true });
-$("lbStage").addEventListener("touchend", e => {
-  if (tx === null) return;
-  const dx = e.changedTouches[0].clientX - tx; tx = null;
-  if (Math.abs(dx) > 50) (dx < 0 ? $("lbNext") : $("lbPrev")).click();
+/* ---------- Zoom (pinça, dois toques, roda do mouse, botão) ---------- */
+const MAXZ = 5;
+const z = { s: 1, x: 0, y: 0 };
+let tipShown = false, moved = false;
+const pts = new Map();
+let gesture = null, lastTap = { t: 0, x: 0, y: 0 };
+const imgEl = () => $("lbStage").querySelector("img");
+
+function apply(anim){
+  const img = imgEl(); if (!img) return;
+  img.classList.toggle("anim", !!anim);
+  img.style.transform = `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
+  $("lbStage").classList.toggle("zoomed", z.s > 1.01);
+  $("lbZoom").textContent = z.s > 1.01 ? "↺ Normal" : "🔍 Ampliar";
+  if (z.s > 1.3 && img.dataset.hi && img.src !== img.dataset.hi) {
+    const hi = new Image(); hi.onload = () => { if (imgEl() === img) img.src = img.dataset.hi; }; hi.src = img.dataset.hi;
+  }
+}
+function clamp(){
+  const img = imgEl(), st = $("lbStage"); if (!img) return;
+  const mx = Math.max(0, (img.offsetWidth * z.s - st.clientWidth) / 2);
+  const my = Math.max(0, (img.offsetHeight * z.s - st.clientHeight) / 2);
+  z.x = Math.min(mx, Math.max(-mx, z.x)); z.y = Math.min(my, Math.max(-my, z.y));
+}
+function zoomAt(ns, px, py, anim){            // px/py: ponto na tela que fica parado
+  const st = $("lbStage").getBoundingClientRect();
+  const cx = st.left + st.width / 2, cy = st.top + st.height / 2;
+  ns = Math.min(MAXZ, Math.max(1, ns));
+  const k = ns / z.s;
+  z.x = (px - cx) - ((px - cx) - z.x) * k;
+  z.y = (py - cy) - ((py - cy) - z.y) * k;
+  z.s = ns;
+  if (z.s <= 1.01) { z.s = 1; z.x = 0; z.y = 0; }
+  clamp(); apply(anim);
+}
+function resetZoom(anim){ z.s = 1; z.x = 0; z.y = 0; pts.clear(); gesture = null; apply(anim); }
+
+$("lbZoom").onclick = () => {
+  const r = $("lbStage").getBoundingClientRect();
+  if (z.s > 1.01) resetZoom(true); else zoomAt(2.5, r.left + r.width / 2, r.top + r.height / 2, true);
+};
+
+const stage = $("lbStage");
+stage.addEventListener("pointerdown", e => {
+  if (!imgEl()) return;
+  stage.setPointerCapture(e.pointerId);
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  moved = false;
+  if (pts.size === 2) {
+    const [a, b] = [...pts.values()];
+    gesture = { type: "pinch", d: Math.hypot(a.x - b.x, a.y - b.y), s: z.s, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, x: z.x, y: z.y };
+  } else if (pts.size === 1) {
+    gesture = { type: z.s > 1.01 ? "pan" : "swipe", sx: e.clientX, sy: e.clientY, x: z.x, y: z.y };
+  }
 });
+stage.addEventListener("pointermove", e => {
+  if (!pts.has(e.pointerId) || !gesture) return;
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (gesture.type === "pinch" && pts.size >= 2) {
+    const [a, b] = [...pts.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    z.s = gesture.s; z.x = gesture.x + (mx - gesture.mx); z.y = gesture.y + (my - gesture.my);
+    zoomAt(gesture.s * d / gesture.d, mx, my, false);
+    moved = true;
+  } else if (gesture.type === "pan") {
+    const dx = e.clientX - gesture.sx, dy = e.clientY - gesture.sy;
+    if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+    z.x = gesture.x + dx; z.y = gesture.y + dy; clamp(); apply(false);
+  } else if (gesture.type === "swipe") {
+    if (Math.abs(e.clientX - gesture.sx) > 8) moved = true;
+  }
+});
+function endPointer(e){
+  if (!pts.has(e.pointerId)) return;
+  pts.delete(e.pointerId);
+  const g = gesture;
+  if (g && g.type === "swipe" && pts.size === 0) {
+    const dx = e.clientX - g.sx, dy = e.clientY - g.sy;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) (dx < 0 ? $("lbNext") : $("lbPrev")).click();
+  }
+  // dois toques = ampliar / voltar
+  if (!moved && pts.size === 0 && e.type === "pointerup") {
+    const now = Date.now();
+    if (now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+      if (z.s > 1.01) resetZoom(true); else zoomAt(2.5, e.clientX, e.clientY, true);
+      lastTap.t = 0;
+    } else lastTap = { t: now, x: e.clientX, y: e.clientY };
+  }
+  if (pts.size === 1) {           // saiu da pinça com um dedo ainda na tela: continua arrastando
+    const [p] = [...pts.values()];
+    gesture = { type: z.s > 1.01 ? "pan" : "swipe", sx: p.x, sy: p.y, x: z.x, y: z.y };
+  } else if (pts.size === 0) gesture = null;
+}
+stage.addEventListener("pointerup", endPointer);
+stage.addEventListener("pointercancel", endPointer);
+stage.addEventListener("wheel", e => {
+  if (!imgEl()) return;
+  e.preventDefault();
+  zoomAt(z.s * Math.exp(-e.deltaY * 0.0022), e.clientX, e.clientY, false);
+}, { passive: false });
+window.addEventListener("resize", () => { if (!$("lb").classList.contains("hidden")) { clamp(); apply(false); } });
 
 /* ---------- Chuva de pizza 🍕 ---------- */
 function rain(){
